@@ -1,10 +1,9 @@
 package dev.overgrown.birdsong.client.speech;
 
-import com.google.gson.JsonParser;
-import com.mojang.serialization.Dynamic;
-import com.mojang.serialization.JsonOps;
 import dev.overgrown.birdsong.Birdsong;
-import dev.overgrown.birdsong.compat.voicechat.SpeechAudioBus;
+import dev.overgrown.birdsong.compat.SpeechAudioBus;
+import dev.overgrown.birdsong.speech.sound.Lexicon;
+import dev.overgrown.birdsong.speech.sound.PhraseBook;
 import org.jetbrains.annotations.Nullable;
 
 import javax.sound.sampled.AudioFormat;
@@ -14,30 +13,26 @@ import javax.sound.sampled.LineUnavailableException;
 import javax.sound.sampled.Mixer;
 import javax.sound.sampled.TargetDataLine;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 
 public final class VoskTranscriber {
     public enum Source { MICROPHONE, VOICE_CHAT }
 
-    public interface Listener {
-        void text(String text, boolean complete);
-
-        void utteranceEnded();
-    }
-
     private static final float MICROPHONE_RATE = 16000.0F;
     private static final AudioFormat FORMAT = new AudioFormat(MICROPHONE_RATE, 16, 1, true, false);
+    private static final long PAUSE_NANOS = 180_000_000L;
     private static final long UTTERANCE_GAP_NANOS = 350_000_000L;
-    private static final long PARTIAL_INTERVAL_NANOS = 60_000_000L;
-    private static final long BUS_WAIT_NANOS = 100_000_000L;
-    private static final int CHUNK_BYTES = 1024;
+    private static final long BUS_WAIT_NANOS = 60_000_000L;
+    private static final int CHUNK_SAMPLES = 512;
 
     private final Path model;
+    private final @Nullable String language;
     private final String deviceHint;
     private final Source source;
     private final boolean pushToTalk;
-    private final boolean verbose;
-    private final Listener listener;
+    private final boolean instant;
+    private final SpeechSession.Listener listener;
 
     private @Nullable Thread thread;
     private volatile boolean running;
@@ -45,17 +40,17 @@ public final class VoskTranscriber {
     private volatile boolean failed;
     private volatile boolean silentCapture;
     private volatile @Nullable String failure;
-    private String lineName = "system default";
-    private String lastPartial = "";
-    private long nextPartial;
+    private volatile @Nullable Lexicon lexicon;
+    private volatile List<PhraseBook.Entry> phrases = List.of();
 
-    public VoskTranscriber(Path model, String deviceHint, Source source, boolean pushToTalk, boolean verbose,
-                           Listener listener) {
+    VoskTranscriber(Path model, @Nullable String language, String deviceHint, Source source, boolean pushToTalk,
+                    boolean instant, SpeechSession.Listener listener) {
         this.model = model;
+        this.language = language;
         this.deviceHint = deviceHint == null ? "" : deviceHint;
         this.source = source;
         this.pushToTalk = pushToTalk;
-        this.verbose = verbose;
+        this.instant = instant;
         this.listener = listener;
     }
 
@@ -85,6 +80,19 @@ public final class VoskTranscriber {
         listening = value;
     }
 
+    public void listenFor(List<PhraseBook.Entry> entries) {
+        phrases = entries;
+    }
+
+    public boolean matchesBySound() {
+        return lexicon != null;
+    }
+
+    public boolean isSmallTalk(String words) {
+        Lexicon known = lexicon;
+        return known != null && known.isSmallTalk(words);
+    }
+
     public boolean hasFailed() {
         return failed;
     }
@@ -101,17 +109,23 @@ public final class VoskTranscriber {
     }
 
     private void run() {
-        SpeechEngine engine = null;
-        try {
-            engine = SpeechEngines.open(model, source == Source.VOICE_CHAT ? SpeechAudioBus.SAMPLE_RATE : MICROPHONE_RATE);
-            Birdsong.LOGGER.info("[Birdsong] Speech recognition started ({}, {}).", model.getFileName(),
-                source == Source.VOICE_CHAT ? "Simple Voice Chat" : pushToTalk ? "microphone, push to talk" : "microphone");
+        try (SpeechModel loaded = SpeechEngines.load(model)) {
+            Lexicon known = readLexicon();
+            lexicon = known;
+            Birdsong.LOGGER.info("[Birdsong] Speech recognition started ({}, {}, matching commands by {}).", model.getFileName(),
+                source == Source.VOICE_CHAT ? "voice chat" : pushToTalk ? "microphone, push to talk" : "microphone",
+                known == null ? "spelling" : "sound");
             if (source == Source.VOICE_CHAT) {
-                runVoiceChat(engine);
-            } else if (pushToTalk) {
-                runPushToTalk(engine);
-            } else {
-                runOpenMicrophone(engine);
+                runVoiceChat(loaded, known);
+                return;
+            }
+            logDevices();
+            try (SpeechSession session = new SpeechSession(loaded, known, MICROPHONE_RATE, instant, listener)) {
+                if (pushToTalk) {
+                    runPushToTalk(session);
+                } else {
+                    runOpenMicrophone(session);
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -121,116 +135,133 @@ public final class VoskTranscriber {
             failure = root.getClass().getSimpleName() + (root.getMessage() == null ? "" : ": " + root.getMessage());
             failed = true;
             Birdsong.LOGGER.error("[Birdsong] Speech recognition stopped", t);
-        } finally {
-            if (engine != null) engine.close();
         }
     }
 
-    private void runVoiceChat(SpeechEngine engine) {
+    private @Nullable Lexicon readLexicon() {
+        try {
+            return Lexicon.load(model, language);
+        } catch (Exception e) {
+            Birdsong.LOGGER.warn("[Birdsong] Could not read the word list of {}, so commands are matched by spelling: {}",
+                model.getFileName(), e.toString());
+            return null;
+        }
+    }
+
+    private void runVoiceChat(SpeechModel loaded, @Nullable Lexicon known) throws Exception {
         Thread self = Thread.currentThread();
         SpeechAudioBus.open(self);
+        SpeechSession session = null;
         try {
+            session = new SpeechSession(loaded, known, SpeechAudioBus.sampleRate(), instant, listener);
             short[] buffer = new short[4800];
             boolean speaking = false;
             long lastAudio = 0L;
             while (running) {
+                session.listenFor(phrases);
+                if (!speaking) session.idle();
                 int read = SpeechAudioBus.read(buffer, BUS_WAIT_NANOS);
                 long now = System.nanoTime();
                 if (read == 0) {
-                    if (speaking && now - lastAudio >= UTTERANCE_GAP_NANOS) {
+                    if (!speaking) continue;
+                    if (now - lastAudio >= UTTERANCE_GAP_NANOS) {
                         speaking = false;
-                        finish(engine);
+                        session.end(now);
+                    } else if (now - lastAudio >= PAUSE_NANOS) {
+                        session.quiet();
                     }
                     continue;
                 }
                 if (!speaking) {
                     speaking = true;
-                    engine.reset();
-                    resetPartial();
+                    if (session.rate() != SpeechAudioBus.sampleRate()) {
+                        session.close();
+                        session = new SpeechSession(loaded, known, SpeechAudioBus.sampleRate(), instant, listener);
+                        session.listenFor(phrases);
+                    }
+                    session.begin(now);
                 }
                 lastAudio = now;
-                feed(engine, buffer, read, now);
+                session.feed(buffer, read, now);
             }
         } finally {
             SpeechAudioBus.close(self);
+            if (session != null) session.close();
         }
     }
 
-    private void runPushToTalk(SpeechEngine engine) throws LineUnavailableException, InterruptedException {
-        logDevices();
-        byte[] buffer = new byte[CHUNK_BYTES];
+    private void runPushToTalk(SpeechSession session) throws LineUnavailableException, InterruptedException {
+        byte[] bytes = new byte[CHUNK_SAMPLES * 2];
+        short[] samples = new short[CHUNK_SAMPLES];
         TargetDataLine line = null;
         long captured = 0L;
         try {
             while (running) {
                 if (!listening) {
                     if (line != null) {
-                        captured += drain(line, engine, buffer);
+                        captured += drain(line, session, bytes, samples);
                         closeLine(line);
                         line = null;
                         if (captured == 0L) {
                             silentCapture = true;
                             Birdsong.LOGGER.warn("[Birdsong] The microphone delivered no audio; another program may hold it.");
                         }
-                        finish(engine);
+                        session.end(System.nanoTime());
                         captured = 0L;
                     }
+                    session.listenFor(phrases);
+                    session.idle();
                     Thread.sleep(20L);
                     continue;
                 }
                 if (line == null) {
                     line = openLine();
-                    engine.reset();
-                    resetPartial();
+                    session.begin(System.nanoTime());
                     captured = 0L;
                     line.start();
                 }
-                int read = line.read(buffer, 0, buffer.length);
+                int read = line.read(bytes, 0, bytes.length);
                 if (read <= 0) continue;
                 captured += read;
-                if (engine.accept(buffer, read)) {
-                    emit(engine.result());
-                    listener.utteranceEnded();
-                    resetPartial();
-                } else {
-                    pollPartial(engine, System.nanoTime());
-                }
+                session.feed(samples, decode(bytes, read, samples), System.nanoTime());
             }
         } finally {
             if (line != null) closeLine(line);
         }
     }
 
-    private void runOpenMicrophone(SpeechEngine engine) throws LineUnavailableException, InterruptedException {
-        logDevices();
+    private void runOpenMicrophone(SpeechSession session) throws LineUnavailableException, InterruptedException {
         EnergyGate gate = new EnergyGate();
         byte[] bytes = new byte[EnergyGate.FRAME * 2];
         short[] frame = new short[EnergyGate.FRAME];
         EnergyGate.Sink sink = new EnergyGate.Sink() {
             @Override
             public void speechStarted() {
-                engine.reset();
-                resetPartial();
+                session.begin(System.nanoTime());
             }
 
             @Override
             public void audio(short[] samples, int length) {
-                feed(engine, samples, length, System.nanoTime());
+                session.feed(samples, length, System.nanoTime());
             }
 
             @Override
             public void speechEnded() {
-                finish(engine);
+                session.end(System.nanoTime());
             }
         };
         TargetDataLine line = null;
         try {
             while (running) {
+                if (!gate.speaking()) {
+                    session.listenFor(phrases);
+                    session.idle();
+                }
                 if (!listening) {
                     if (line != null) {
                         closeLine(line);
                         line = null;
-                        if (gate.speaking()) finish(engine);
+                        if (gate.speaking()) session.end(System.nanoTime());
                         gate.reset();
                     }
                     Thread.sleep(50L);
@@ -248,9 +279,7 @@ public final class VoskTranscriber {
                     read += got;
                 }
                 if (read < bytes.length) continue;
-                for (int i = 0; i < EnergyGate.FRAME; i++) {
-                    frame[i] = (short) ((bytes[2 * i] & 0xFF) | (bytes[2 * i + 1] << 8));
-                }
+                decode(bytes, read, frame);
                 gate.push(frame, sink);
             }
         } finally {
@@ -258,14 +287,26 @@ public final class VoskTranscriber {
         }
     }
 
-    private void feed(SpeechEngine engine, short[] samples, int length, long now) {
-        if (engine.accept(samples, length)) {
-            emit(engine.result());
-            listener.utteranceEnded();
-            resetPartial();
-        } else {
-            pollPartial(engine, now);
+    private static int decode(byte[] bytes, int length, short[] samples) {
+        int count = length / 2;
+        for (int i = 0; i < count; i++) {
+            samples[i] = (short) ((bytes[2 * i] & 0xFF) | (bytes[2 * i + 1] << 8));
         }
+        return count;
+    }
+
+    private long drain(TargetDataLine line, SpeechSession session, byte[] bytes, short[] samples) {
+        long total = 0L;
+        for (int guard = 0; guard < 128; guard++) {
+            int available = Math.min(line.available(), bytes.length);
+            int chunk = available - (available & 1);
+            if (chunk <= 0) return total;
+            int read = line.read(bytes, 0, chunk);
+            if (read <= 0) return total;
+            total += read;
+            session.feed(samples, decode(bytes, read, samples), System.nanoTime());
+        }
+        return total;
     }
 
     private TargetDataLine openLine() throws LineUnavailableException {
@@ -278,7 +319,6 @@ public final class VoskTranscriber {
                 if (!mixer.isLineSupported(info)) continue;
                 TargetDataLine picked = (TargetDataLine) mixer.getLine(info);
                 picked.open(FORMAT);
-                lineName = mixerInfo.getName();
                 return picked;
             }
             Birdsong.LOGGER.warn("[Birdsong] No recording device matched \"{}\"; using the system default.", deviceHint);
@@ -288,7 +328,6 @@ public final class VoskTranscriber {
         }
         TargetDataLine picked = (TargetDataLine) AudioSystem.getLine(info);
         picked.open(FORMAT);
-        lineName = "system default";
         return picked;
     }
 
@@ -306,54 +345,5 @@ public final class VoskTranscriber {
             found.append(mixerInfo.getName());
         }
         Birdsong.LOGGER.info("[Birdsong] Recording devices: {}", found.isEmpty() ? "(none)" : found);
-    }
-
-    private long drain(TargetDataLine line, SpeechEngine engine, byte[] buffer) {
-        long total = 0L;
-        for (int guard = 0; guard < 128; guard++) {
-            int available = Math.min(line.available(), buffer.length);
-            int chunk = available - (available & 1);
-            if (chunk <= 0) return total;
-            int read = line.read(buffer, 0, chunk);
-            if (read <= 0) return total;
-            total += read;
-            engine.accept(buffer, read);
-        }
-        return total;
-    }
-
-    private void pollPartial(SpeechEngine engine, long now) {
-        if (now < nextPartial) return;
-        nextPartial = now + PARTIAL_INTERVAL_NANOS;
-        String text = extract(engine.partial(), "partial");
-        if (text == null || text.isBlank() || text.equals(lastPartial)) return;
-        lastPartial = text;
-        listener.text(text, false);
-    }
-
-    private void resetPartial() {
-        lastPartial = "";
-        nextPartial = 0L;
-    }
-
-    private void finish(SpeechEngine engine) {
-        emit(engine.finalResult());
-        listener.utteranceEnded();
-        resetPartial();
-    }
-
-    private void emit(String json) {
-        String text = extract(json, "text");
-        if (text == null || text.isBlank()) return;
-        if (verbose) Birdsong.LOGGER.info("[Birdsong] Heard \"{}\" ({})", text, source == Source.VOICE_CHAT ? "voice chat" : lineName);
-        listener.text(text, true);
-    }
-
-    private static @Nullable String extract(String json, String field) {
-        try {
-            return new Dynamic<>(JsonOps.INSTANCE, JsonParser.parseString(json)).get(field).asString().result().orElse(null);
-        } catch (RuntimeException e) {
-            return null;
-        }
     }
 }

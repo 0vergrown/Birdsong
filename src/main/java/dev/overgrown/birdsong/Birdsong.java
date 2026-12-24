@@ -1,5 +1,7 @@
 package dev.overgrown.birdsong;
 
+import dev.overgrown.birdsong.compat.VoiceMods;
+import dev.overgrown.birdsong.compat.plasmo.BirdsongPlasmoServer;
 import dev.overgrown.birdsong.network.SpeechTriggerC2S;
 import dev.overgrown.birdsong.speech.ActionOnSpeechPower;
 import dev.overgrown.birdsong.speech.SpeechCommand;
@@ -17,8 +19,6 @@ import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.UUID;
-
 public final class Birdsong implements ModInitializer {
     public static final String MOD_ID = "birdsong";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
@@ -30,6 +30,7 @@ public final class Birdsong implements ModInitializer {
     @Override
     public void onInitialize() {
         BirdsongTypes.register();
+        if (VoiceMods.PLASMO_VOICE) BirdsongPlasmoServer.load();
 
         PayloadTypeRegistry.playC2S().register(SpeechTriggerC2S.TYPE, SpeechTriggerC2S.STREAM_CODEC);
         ServerPlayNetworking.registerGlobalReceiver(SpeechTriggerC2S.TYPE, (payload, context) -> {
@@ -46,13 +47,13 @@ public final class Birdsong implements ModInitializer {
             VoiceHearing.reset();
             ActionOnSpeechPower.clear();
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> forget(handler.player.getUUID()));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> forget(handler.player));
         CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) -> SpeechCommand.register(dispatcher));
     }
 
-    private static void forget(UUID player) {
+    private static void forget(ServerPlayer player) {
         VoiceState.forget(player);
-        VoiceHearing.forget(player);
-        ActionOnSpeechPower.forget(player);
+        VoiceHearing.forget(player.getUUID());
+        ActionOnSpeechPower.forget(player.getUUID());
     }
 }

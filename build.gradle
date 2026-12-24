@@ -21,6 +21,13 @@ repositories {
 		url = "https://maven.maxhenkel.de/repository/public"
 	}
 	maven {
+		name = "Plasmo"
+		url = "https://repo.plasmoverse.com/releases"
+		content {
+			includeGroupByRegex "su\\.plo.*"
+		}
+	}
+	maven {
 		name = "TerraformersMC"
 		url = "https://maven.terraformersmc.com/releases"
 	}
@@ -35,6 +42,13 @@ dependencies {
 	modImplementation "dev.overgrown.apoli:apoli:${project.apoli_maven_version}"
 
 	compileOnly "de.maxhenkel.voicechat:voicechat-api:${project.voicechat_api_version}"
+	["server", "server-proxy-common", "client", "common"].each {
+		compileOnly("su.plo.voice.api:${it}:${project.plasmovoice_api_version}") { transitive = false }
+	}
+	compileOnly("su.plo.voice:protocol:${project.plasmovoice_api_version}") { transitive = false }
+	["api-common", "api-server"].each {
+		compileOnly("su.plo.slib:${it}:${project.slib_api_version}") { transitive = false }
+	}
 
 	implementation("com.alphacephei:vosk:${project.vosk_version}") {
 		transitive = false

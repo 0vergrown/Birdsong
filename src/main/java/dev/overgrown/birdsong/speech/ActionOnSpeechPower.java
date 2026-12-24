@@ -19,7 +19,9 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -62,20 +64,41 @@ public final class ActionOnSpeechPower extends PowerType<ActionOnSpeechPower.Con
         ).apply(i, Config::new));
     }
 
-    public static @Nullable String matchedTrigger(Config config, PhraseMatcher.Transcript transcript,
-                                                  @Nullable String language, boolean complete) {
-        if (config.language().isPresent() && !languageMatches(config.language().get(), language)) return null;
+    public record Hit(@Nullable PhraseMatcher.Found phrase) {
+        private static final Hit WITHOUT_PHRASE = new Hit(null);
+    }
+
+    public static boolean understands(Config config, @Nullable String language) {
+        return config.language().isEmpty() || languageMatches(config.language().get(), language);
+    }
+
+    public static @Nullable Hit listen(Config config, PhraseMatcher.Transcript transcript, boolean fuzzy) {
         boolean anything = true;
         if (!config.phrases().isEmpty()) {
             anything = false;
-            String phrase = config.phrases().match(transcript, config.tolerance(), complete);
-            if (phrase != null) return phrase;
+            PhraseMatcher.Found found = config.phrases().find(transcript, config.tolerance(), fuzzy);
+            if (found != null) return new Hit(found);
         }
         if (config.regex().isPresent()) {
             anything = false;
-            if (config.regex().get().matcher(transcript.raw()).find()) return config.regex().get().pattern();
+            if (config.regex().get().matcher(transcript.raw()).find()) return Hit.WITHOUT_PHRASE;
         }
-        return anything ? transcript.raw() : null;
+        return anything ? Hit.WITHOUT_PHRASE : null;
+    }
+
+    public static <T> void dropBeaten(Map<T, Hit> hits) {
+        if (hits.size() < 2) return;
+        List<PhraseMatcher.Found> found = new ArrayList<>(hits.size());
+        for (Hit hit : hits.values()) {
+            if (hit.phrase() != null) found.add(hit.phrase());
+        }
+        hits.values().removeIf(hit -> {
+            if (hit.phrase() == null) return false;
+            for (PhraseMatcher.Found other : found) {
+                if (other != hit.phrase() && other.beats(hit.phrase())) return true;
+            }
+            return false;
+        });
     }
 
     private static boolean languageMatches(String want, @Nullable String got) {
@@ -88,13 +111,22 @@ public final class ActionOnSpeechPower extends PowerType<ActionOnSpeechPower.Con
     public static int fire(ServerPlayer player, String text, String language) {
         PhraseMatcher.Transcript transcript = PhraseMatcher.transcript(text);
         long now = System.currentTimeMillis();
-        int[] fired = new int[1];
+        Map<ResourceLocation, Hit> hits = new LinkedHashMap<>();
+        Map<ResourceLocation, Config> configs = new HashMap<>();
         PowerLookup.forEachEntry(player, BirdsongIds.ACTION_ON_SPEECH, Config.class, (powerId, cfg) -> {
-            if (matchedTrigger(cfg, transcript, language, true) == null || !debounce(player.getUUID(), powerId, now)) return;
-            fired[0]++;
-            cfg.entityAction().ifPresent(action -> action.run(new EntityCtx(player, player.serverLevel())));
+            Hit hit = understands(cfg, language) ? listen(cfg, transcript, true) : null;
+            if (hit == null) return;
+            hits.put(powerId, hit);
+            configs.put(powerId, cfg);
         });
-        return fired[0];
+        dropBeaten(hits);
+        int fired = 0;
+        for (ResourceLocation powerId : hits.keySet()) {
+            if (!debounce(player.getUUID(), powerId, now)) continue;
+            fired++;
+            configs.get(powerId).entityAction().ifPresent(action -> action.run(new EntityCtx(player, player.serverLevel())));
+        }
+        return fired;
     }
 
     public static void fireTrigger(ServerPlayer player, ResourceLocation powerId) {

@@ -1,25 +1,30 @@
-package dev.overgrown.birdsong.compat.voicechat;
+package dev.overgrown.birdsong.compat;
 
 import org.jetbrains.annotations.Nullable;
 
 import java.util.concurrent.locks.LockSupport;
 
 public final class SpeechAudioBus {
-    public static final int SAMPLE_RATE = 48000;
-
     private static final int CAPACITY = 1 << 17;
     private static final int MASK = CAPACITY - 1;
+    private static final long HANDOVER_NANOS = 1_000_000_000L;
     private static final short[] RING = new short[CAPACITY];
 
     private static volatile long written;
     private static volatile long consumed;
-    private static volatile long dropped;
+    private static volatile float sampleRate = 48000.0F;
     private static volatile @Nullable Thread reader;
+    private static @Nullable Object writer;
+    private static long lastWrite;
 
     private SpeechAudioBus() {}
 
     public static boolean isListening() {
         return reader != null;
+    }
+
+    public static float sampleRate() {
+        return sampleRate;
     }
 
     public static void open(Thread consumer) {
@@ -31,18 +36,19 @@ public final class SpeechAudioBus {
         if (reader == consumer) reader = null;
     }
 
-    public static long dropped() {
-        return dropped;
-    }
-
-    public static void write(short[] pcm, int length) {
+    public static synchronized void write(Object source, short[] pcm, float rate) {
         Thread consumer = reader;
-        if (consumer == null || length <= 0) return;
-        long head = written;
-        if (length > CAPACITY - (head - consumed)) {
-            dropped += length;
-            return;
+        int length = pcm.length;
+        if (consumer == null || length == 0) return;
+        long now = System.nanoTime();
+        if (writer != source) {
+            if (writer != null && now - lastWrite < HANDOVER_NANOS) return;
+            writer = source;
         }
+        lastWrite = now;
+        long head = written;
+        if (length > CAPACITY - (head - consumed)) return;
+        if (rate > 0.0F) sampleRate = rate;
         int start = (int) (head & MASK);
         int first = Math.min(length, CAPACITY - start);
         System.arraycopy(pcm, 0, RING, start, first);

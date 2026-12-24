@@ -9,8 +9,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 
-import java.util.UUID;
-
 public final class VoiceListenersCondition implements ConditionType<EntityCtx, VoiceListenersCondition.Cfg> {
     public record Cfg(double range, int minCount) {}
 
@@ -32,8 +30,7 @@ public final class VoiceListenersCondition implements ConditionType<EntityCtx, V
         int count = 0;
         for (ServerPlayer player : level.players()) {
             if (player == self || player.distanceToSqr(self) > r2) continue;
-            UUID uuid = player.getUUID();
-            if (VoiceState.isDisabled(uuid) || VoiceState.isDisconnected(uuid)) continue;
+            if (!VoiceState.isConnected(player.getUUID())) continue;
             count++;
             if (count >= cfg.minCount()) return true;
         }

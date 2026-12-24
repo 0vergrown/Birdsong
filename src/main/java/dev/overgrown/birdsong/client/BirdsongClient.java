@@ -2,6 +2,8 @@ package dev.overgrown.birdsong.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.overgrown.birdsong.client.speech.SpeechClient;
+import dev.overgrown.birdsong.compat.VoiceMods;
+import dev.overgrown.birdsong.compat.plasmo.BirdsongPlasmoClient;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -21,6 +23,7 @@ public final class BirdsongClient implements ClientModInitializer {
         BirdsongClientConfig.get();
         KeyBindingHelper.registerKeyBinding(PUSH_TO_TALK);
         SpeechClient.setPushToTalkKey(PUSH_TO_TALK);
+        if (VoiceMods.PLASMO_VOICE) BirdsongPlasmoClient.load();
         ClientTickEvents.END_CLIENT_TICK.register(SpeechClient::clientTick);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> SpeechClient.onJoin());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> SpeechClient.onLeave());

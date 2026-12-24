@@ -1,5 +1,6 @@
 package dev.overgrown.birdsong.client.speech;
 
+import org.jetbrains.annotations.Nullable;
 import org.vosk.LibVosk;
 import org.vosk.LogLevel;
 import org.vosk.Model;
@@ -13,29 +14,32 @@ public final class SpeechEngines {
 
     private SpeechEngines() {}
 
-    public static SpeechEngine open(Path model, float sampleRate) throws IOException {
+    public static SpeechModel load(Path model) throws IOException {
         if (!quiet) {
             LibVosk.setLogLevel(LogLevel.WARNINGS);
             quiet = true;
         }
-        Model loaded = new Model(model.toString());
-        try {
-            return new Vosk(loaded, new Recognizer(loaded, sampleRate));
-        } catch (IOException | RuntimeException e) {
-            loaded.close();
-            throw e;
+        return new VoskModel(new Model(model.toString()));
+    }
+
+    private record VoskModel(Model model) implements SpeechModel {
+        @Override
+        public SpeechEngine listen(float sampleRate, @Nullable String grammar) throws IOException {
+            Recognizer recognizer = grammar == null ? new Recognizer(model, sampleRate) : new Recognizer(model, sampleRate, grammar);
+            recognizer.setWords(true);
+            return new VoskEngine(recognizer);
+        }
+
+        @Override
+        public void close() {
+            model.close();
         }
     }
 
-    private record Vosk(Model model, Recognizer recognizer) implements SpeechEngine {
+    private record VoskEngine(Recognizer recognizer) implements SpeechEngine {
         @Override
         public boolean accept(short[] samples, int length) {
             return recognizer.acceptWaveForm(samples, length);
-        }
-
-        @Override
-        public boolean accept(byte[] data, int length) {
-            return recognizer.acceptWaveForm(data, length);
         }
 
         @Override
@@ -61,7 +65,6 @@ public final class SpeechEngines {
         @Override
         public void close() {
             recognizer.close();
-            model.close();
         }
     }
 }
