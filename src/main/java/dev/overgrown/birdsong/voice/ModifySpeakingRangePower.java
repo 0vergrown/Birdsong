@@ -68,6 +68,12 @@ public final class ModifySpeakingRangePower extends PowerType<ModifySpeakingRang
         return apply(speaker, listener, normalBase, whisperBase);
     }
 
+    public static boolean speaksDifferently(@Nullable Entity speaker) {
+        if (speaker == null) return false;
+        PowerContainer container = PowerContainer.of(speaker);
+        return container != null && !container.isEmpty() && !container.powersOfType(BirdsongIds.MODIFY_SPEAKING_RANGE).isEmpty();
+    }
+
     public static boolean targetsListeners(@Nullable Entity speaker) {
         if (speaker == null) return false;
         PowerContainer container = PowerContainer.of(speaker);

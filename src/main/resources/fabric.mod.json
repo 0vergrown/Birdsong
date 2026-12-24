@@ -3,7 +3,7 @@
   "id": "birdsong",
   "version": "${version}",
   "name": "Birdsong",
-  "description": "Voice powers for Apoli: react to who is talking on Simple Voice Chat, how loudly and to whom, and turn spoken words into actions with offline speech recognition.",
+  "description": "Voice powers for Apoli: react to who is talking on Simple Voice Chat or Plasmo Voice, how loudly and to whom, and turn spoken words into actions with offline speech recognition.",
   "authors": [
     "Overgrown"
   ],
@@ -36,7 +36,11 @@
     "fabric-api": "*",
     "apoli": ">=1.123.0"
   },
-  "recommends": {
-    "voicechat": ">=2.6.0"
+  "suggests": {
+    "voicechat": ">=1.20.1-2.6.0",
+    "plasmovoice": ">=2.1.0"
+  },
+  "breaks": {
+    "plasmovoice": "<2.1.0"
   }
 }

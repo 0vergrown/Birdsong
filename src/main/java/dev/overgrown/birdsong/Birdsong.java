@@ -1,5 +1,7 @@
 package dev.overgrown.birdsong;
 
+import dev.overgrown.birdsong.compat.VoiceMods;
+import dev.overgrown.birdsong.compat.plasmo.BirdsongPlasmoServer;
 import dev.overgrown.birdsong.network.SpeechTriggerC2S;
 import dev.overgrown.birdsong.speech.ActionOnSpeechPower;
 import dev.overgrown.birdsong.speech.SpeechCommand;
@@ -12,10 +14,9 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import java.util.UUID;
 
 public final class Birdsong implements ModInitializer {
     public static final String MOD_ID = "birdsong";
@@ -28,6 +29,7 @@ public final class Birdsong implements ModInitializer {
     @Override
     public void onInitialize() {
         BirdsongTypes.register();
+        if (VoiceMods.PLASMO_VOICE) BirdsongPlasmoServer.load();
 
         ServerPlayNetworking.registerGlobalReceiver(SpeechTriggerC2S.CHANNEL, (server, player, handler, buf, sender) -> {
             SpeechTriggerC2S payload = SpeechTriggerC2S.read(buf);
@@ -43,13 +45,13 @@ public final class Birdsong implements ModInitializer {
             VoiceHearing.reset();
             ActionOnSpeechPower.clear();
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> forget(handler.player.getUUID()));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> forget(handler.player));
         CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) -> SpeechCommand.register(dispatcher));
     }
 
-    private static void forget(UUID player) {
+    private static void forget(ServerPlayer player) {
         VoiceState.forget(player);
-        VoiceHearing.forget(player);
-        ActionOnSpeechPower.forget(player);
+        VoiceHearing.forget(player.getUUID());
+        ActionOnSpeechPower.forget(player.getUUID());
     }
 }

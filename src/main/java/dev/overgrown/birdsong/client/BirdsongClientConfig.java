@@ -13,7 +13,11 @@ import net.minecraft.util.StringRepresentable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 
 public final class BirdsongClientConfig {
     private static final com.google.gson.Gson PRINTER = new GsonBuilder().setPrettyPrinting().create();
@@ -41,8 +45,10 @@ public final class BirdsongClientConfig {
     }
 
     private record Data(Speech speech, Source source, boolean pushToTalk, boolean instant, boolean echo,
-                        String inputDevice, String model) {
-        private static final Data DEFAULTS = new Data(Speech.ASK, Source.AUTO, true, true, false, "", "");
+                        String inputDevice, String model, Map<String, List<String>> pronunciations) {
+        private static final Codec<Map<String, List<String>>> PRONUNCIATIONS = Codec.unboundedMap(Codec.STRING, Codec.STRING.listOf());
+
+        private static final Data DEFAULTS = new Data(Speech.ASK, Source.AUTO, true, true, false, "", "", Map.of());
 
         private static final Codec<Data> READ = RecordCodecBuilder.create(i -> i.group(
             Speech.CODEC.optionalFieldOf("speech", DEFAULTS.speech).forGetter(Data::speech),
@@ -51,7 +57,8 @@ public final class BirdsongClientConfig {
             Codec.BOOL.optionalFieldOf("instant", DEFAULTS.instant).forGetter(Data::instant),
             Codec.BOOL.optionalFieldOf("echo", DEFAULTS.echo).forGetter(Data::echo),
             Codec.STRING.optionalFieldOf("input_device", DEFAULTS.inputDevice).forGetter(Data::inputDevice),
-            Codec.STRING.optionalFieldOf("model", DEFAULTS.model).forGetter(Data::model)
+            Codec.STRING.optionalFieldOf("model", DEFAULTS.model).forGetter(Data::model),
+            PRONUNCIATIONS.optionalFieldOf("pronunciations", DEFAULTS.pronunciations).forGetter(Data::pronunciations)
         ).apply(i, Data::new));
 
         private static final Codec<Data> WRITE = RecordCodecBuilder.create(i -> i.group(
@@ -61,7 +68,8 @@ public final class BirdsongClientConfig {
             Codec.BOOL.fieldOf("instant").forGetter(Data::instant),
             Codec.BOOL.fieldOf("echo").forGetter(Data::echo),
             Codec.STRING.fieldOf("input_device").forGetter(Data::inputDevice),
-            Codec.STRING.fieldOf("model").forGetter(Data::model)
+            Codec.STRING.fieldOf("model").forGetter(Data::model),
+            PRONUNCIATIONS.fieldOf("pronunciations").forGetter(Data::pronunciations)
         ).apply(i, Data::new));
     }
 
@@ -107,31 +115,48 @@ public final class BirdsongClientConfig {
     }
 
     public void setSpeech(Speech value) {
-        update(new Data(value, data.source, data.pushToTalk, data.instant, data.echo, data.inputDevice, data.model));
+        update(new Data(value, data.source, data.pushToTalk, data.instant, data.echo, data.inputDevice, data.model, data.pronunciations));
     }
 
     public void setSource(Source value) {
-        update(new Data(data.speech, value, data.pushToTalk, data.instant, data.echo, data.inputDevice, data.model));
+        update(new Data(data.speech, value, data.pushToTalk, data.instant, data.echo, data.inputDevice, data.model, data.pronunciations));
     }
 
     public void setPushToTalk(boolean value) {
-        update(new Data(data.speech, data.source, value, data.instant, data.echo, data.inputDevice, data.model));
+        update(new Data(data.speech, data.source, value, data.instant, data.echo, data.inputDevice, data.model, data.pronunciations));
     }
 
     public void setInstant(boolean value) {
-        update(new Data(data.speech, data.source, data.pushToTalk, value, data.echo, data.inputDevice, data.model));
+        update(new Data(data.speech, data.source, data.pushToTalk, value, data.echo, data.inputDevice, data.model, data.pronunciations));
     }
 
     public void setEcho(boolean value) {
-        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, value, data.inputDevice, data.model));
+        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, value, data.inputDevice, data.model, data.pronunciations));
     }
 
     public void setInputDevice(String value) {
-        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, data.echo, value == null ? "" : value.trim(), data.model));
+        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, data.echo, value == null ? "" : value.trim(), data.model,
+            data.pronunciations));
     }
 
     public void setModel(String value) {
-        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, data.echo, data.inputDevice, value == null ? "" : value.trim()));
+        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, data.echo, data.inputDevice,
+            value == null ? "" : value.trim(), data.pronunciations));
+    }
+
+    public Map<String, List<String>> pronunciations() {
+        return data.pronunciations;
+    }
+
+    public void setPronunciations(String phrase, List<String> spoken) {
+        Map<String, List<String>> next = new TreeMap<>(data.pronunciations);
+        if (spoken.isEmpty()) {
+            next.remove(phrase);
+        } else {
+            next.put(phrase, List.copyOf(spoken));
+        }
+        update(new Data(data.speech, data.source, data.pushToTalk, data.instant, data.echo, data.inputDevice, data.model,
+            Collections.unmodifiableMap(next)));
     }
 
     private void update(Data next) {
@@ -181,7 +206,8 @@ public final class BirdsongClientConfig {
                 old.get("speechInstant").asBoolean(true),
                 old.get("speechEcho").asBoolean(false),
                 old.get("speechInputDevice").asString(""),
-                "");
+                "",
+                Map.of());
             if (!migrated.equals(Data.DEFAULTS)) {
                 Birdsong.LOGGER.info("[Birdsong] Carried the speech settings over from apoli-client.json.");
             }
