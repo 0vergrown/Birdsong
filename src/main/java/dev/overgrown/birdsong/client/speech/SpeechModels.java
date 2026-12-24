@@ -168,10 +168,18 @@ public final class SpeechModels {
             default -> base;
         };
         List<String> out = new ArrayList<>(4);
-        out.add(code);
+        if (vosk.equals("en")) out.add("en-us");
+        if (!out.contains(code)) out.add(code);
         if (!out.contains(vosk)) out.add(vosk);
-        if (vosk.equals("en") && !out.contains("en-us")) out.add("en-us");
         return out;
+    }
+
+    public static boolean speaks(@Nullable String modelLanguage, String minecraftLanguage) {
+        if (modelLanguage == null) return true;
+        for (String code : candidates(minecraftLanguage)) {
+            if (modelLanguage.equals(code) || modelLanguage.startsWith(code + "-")) return true;
+        }
+        return false;
     }
 
     public static void download(String minecraftLanguage) {

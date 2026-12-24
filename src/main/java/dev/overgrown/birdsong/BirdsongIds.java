@@ -11,6 +11,7 @@ public final class BirdsongIds {
     public static final ResourceLocation MODIFY_SPEAKING_RANGE = Birdsong.id("modify_speaking_range");
     public static final ResourceLocation VOICE_SPEAKING = Birdsong.id("voice_speaking");
     public static final ResourceLocation VOICE_DISABLED = Birdsong.id("voice_disabled");
+    public static final ResourceLocation VOICE_MUTED = Birdsong.id("voice_muted");
     public static final ResourceLocation VOICE_LOUDNESS = Birdsong.id("voice_loudness");
     public static final ResourceLocation VOICE_LISTENERS = Birdsong.id("voice_listeners");
     public static final ResourceLocation VOICE_WHISPERING = Birdsong.id("voice_whispering");

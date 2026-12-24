@@ -18,6 +18,13 @@ repositories {
         name = "Henkel"
         url = "https://maven.maxhenkel.de/repository/public"
     }
+    maven {
+        name = "Plasmo"
+        url = "https://repo.plasmoverse.com/releases"
+        content {
+            includeGroupByRegex "su\\.plo.*"
+        }
+    }
 }
 
 base {
@@ -66,6 +73,13 @@ configurations {
 dependencies {
     implementation "dev.overgrown.apoli:apoli:${apoli_maven_version}"
     compileOnly "de.maxhenkel.voicechat:voicechat-api:${voicechat_api_version}"
+    ["server", "server-proxy-common", "client", "common"].each {
+        compileOnly("su.plo.voice.api:${it}:${plasmovoice_api_version}") { transitive = false }
+    }
+    compileOnly("su.plo.voice:protocol:${plasmovoice_api_version}") { transitive = false }
+    ["api-common", "api-server"].each {
+        compileOnly("su.plo.slib:${it}:${slib_api_version}") { transitive = false }
+    }
     voskRuntime "com.alphacephei:vosk:${vosk_version}"
     voskRuntime "net.java.dev.jna:jna:5.7.0"
 }

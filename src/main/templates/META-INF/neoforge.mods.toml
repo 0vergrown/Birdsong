@@ -9,7 +9,7 @@ displayName="${mod_name}"
 logoFile="assets/birdsong/icon.png"
 authors="Overgrown"
 description='''
-Voice powers for Apoli: react to who is talking on Simple Voice Chat, how loudly and to whom, and turn spoken words into actions with offline speech recognition.
+Voice powers for Apoli: react to who is talking on Simple Voice Chat or Plasmo Voice, how loudly and to whom, and turn spoken words into actions with offline speech recognition.
 '''
 
 [[dependencies.${mod_id}]]
@@ -37,5 +37,12 @@ Voice powers for Apoli: react to who is talking on Simple Voice Chat, how loudly
     modId="voicechat"
     type="optional"
     versionRange="[0,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="plasmovoice"
+    type="optional"
+    versionRange="[2.1.0,)"
     ordering="NONE"
     side="BOTH"

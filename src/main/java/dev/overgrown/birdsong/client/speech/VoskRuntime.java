@@ -32,20 +32,13 @@ public final class VoskRuntime {
 
     private VoskRuntime() {}
 
-    public static synchronized boolean available() {
-        return bridge() != null;
-    }
-
-    public static synchronized @Nullable String failure() {
-        bridge();
-        return failure;
-    }
-
-    public static SpeechEngine open(String modelPath, float sampleRate) throws Exception {
+    public static SpeechModel load(String path) throws Exception {
         Bridge b = bridge();
         if (b == null) throw new IllegalStateException("the speech engine could not start: " + failure);
         try {
-            return new Session(b, modelPath, sampleRate);
+            Object model = (Object) b.newModel().invokeExact(path);
+            if (REPORTED.compareAndSet(false, true)) logVoskLibrary(model.getClass().getClassLoader());
+            return new LoadedModel(b, model);
         } catch (Exception | Error e) {
             throw e;
         } catch (Throwable t) {
@@ -135,8 +128,8 @@ public final class VoskRuntime {
         }
     }
 
-    private record Bridge(MethodHandle newModel, MethodHandle newRecognizer, MethodHandle reset,
-                          MethodHandle acceptBytes, MethodHandle acceptShorts, MethodHandle result, MethodHandle partial,
+    private record Bridge(MethodHandle newModel, MethodHandle newRecognizer, MethodHandle newGrammarRecognizer,
+                          MethodHandle setWords, MethodHandle reset, MethodHandle accept, MethodHandle result, MethodHandle partial,
                           MethodHandle finalResult, MethodHandle closeModel, MethodHandle closeRecognizer) {
         private static final MethodType STRING_RESULT = MethodType.methodType(String.class, Object.class);
         private static final MethodType VOID_CALL = MethodType.methodType(void.class, Object.class);
@@ -149,9 +142,11 @@ public final class VoskRuntime {
                 lookup.unreflectConstructor(model.getConstructor(String.class)).asType(MethodType.methodType(Object.class, String.class)),
                 lookup.unreflectConstructor(recognizer.getConstructor(model, float.class))
                     .asType(MethodType.methodType(Object.class, Object.class, float.class)),
+                lookup.unreflectConstructor(recognizer.getConstructor(model, float.class, String.class))
+                    .asType(MethodType.methodType(Object.class, Object.class, float.class, String.class)),
+                lookup.unreflect(recognizer.getMethod("setWords", boolean.class))
+                    .asType(MethodType.methodType(void.class, Object.class, boolean.class)),
                 lookup.unreflect(recognizer.getMethod("reset")).asType(VOID_CALL),
-                lookup.unreflect(recognizer.getMethod("acceptWaveForm", byte[].class, int.class))
-                    .asType(MethodType.methodType(boolean.class, Object.class, byte[].class, int.class)),
                 lookup.unreflect(recognizer.getMethod("acceptWaveForm", short[].class, int.class))
                     .asType(MethodType.methodType(boolean.class, Object.class, short[].class, int.class)),
                 lookup.unreflect(recognizer.getMethod("getResult")).asType(STRING_RESULT),
@@ -195,80 +190,21 @@ public final class VoskRuntime {
         }
     }
 
-    private static final class Session implements SpeechEngine {
-        private final Bridge bridge;
-        private final Object model;
-        private final Object recognizer;
+    private static RuntimeException rethrow(Throwable t) {
+        if (t instanceof RuntimeException runtime) return runtime;
+        if (t instanceof Error error) throw error;
+        return new IllegalStateException(t);
+    }
 
-        Session(Bridge bridge, String modelPath, float sampleRate) throws Throwable {
-            this.bridge = bridge;
-            this.model = (Object) bridge.newModel().invokeExact(modelPath);
-            if (REPORTED.compareAndSet(false, true)) logVoskLibrary(model.getClass().getClassLoader());
-            Object created;
-            try {
-                created = (Object) bridge.newRecognizer().invokeExact(model, sampleRate);
-            } catch (Throwable t) {
-                bridge.closeModel().invokeExact(model);
-                throw t;
-            }
-            this.recognizer = created;
-        }
-
-        private static RuntimeException rethrow(Throwable t) {
-            if (t instanceof RuntimeException runtime) return runtime;
-            if (t instanceof Error error) throw error;
-            return new IllegalStateException(t);
-        }
-
+    private record LoadedModel(Bridge bridge, Object model) implements SpeechModel {
         @Override
-        public boolean accept(short[] samples, int length) {
+        public SpeechEngine listen(float sampleRate, @Nullable String grammar) {
             try {
-                return (boolean) bridge.acceptShorts().invokeExact(recognizer, samples, length);
-            } catch (Throwable t) {
-                throw rethrow(t);
-            }
-        }
-
-        @Override
-        public boolean accept(byte[] data, int length) {
-            try {
-                return (boolean) bridge.acceptBytes().invokeExact(recognizer, data, length);
-            } catch (Throwable t) {
-                throw rethrow(t);
-            }
-        }
-
-        @Override
-        public String result() {
-            try {
-                return (String) bridge.result().invokeExact(recognizer);
-            } catch (Throwable t) {
-                throw rethrow(t);
-            }
-        }
-
-        @Override
-        public String partial() {
-            try {
-                return (String) bridge.partial().invokeExact(recognizer);
-            } catch (Throwable t) {
-                throw rethrow(t);
-            }
-        }
-
-        @Override
-        public String finalResult() {
-            try {
-                return (String) bridge.finalResult().invokeExact(recognizer);
-            } catch (Throwable t) {
-                throw rethrow(t);
-            }
-        }
-
-        @Override
-        public void reset() {
-            try {
-                bridge.reset().invokeExact(recognizer);
+                Object recognizer = grammar == null
+                    ? (Object) bridge.newRecognizer().invokeExact(model, sampleRate)
+                    : (Object) bridge.newGrammarRecognizer().invokeExact(model, sampleRate, grammar);
+                bridge.setWords().invokeExact(recognizer, true);
+                return new Engine(bridge, recognizer);
             } catch (Throwable t) {
                 throw rethrow(t);
             }
@@ -277,12 +213,61 @@ public final class VoskRuntime {
         @Override
         public void close() {
             try {
-                bridge.closeRecognizer().invokeExact(recognizer);
-            } catch (Throwable ignored) {
-            }
-            try {
                 bridge.closeModel().invokeExact(model);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                throw rethrow(t);
+            }
+        }
+    }
+
+    private record Engine(Bridge bridge, Object recognizer) implements SpeechEngine {
+        @Override
+        public boolean accept(short[] samples, int length) {
+            try {
+                return (boolean) bridge.accept().invokeExact(recognizer, samples, length);
+            } catch (Throwable t) {
+                throw rethrow(t);
+            }
+        }
+
+        @Override
+        public String result() {
+            return text(bridge.result());
+        }
+
+        @Override
+        public String partial() {
+            return text(bridge.partial());
+        }
+
+        @Override
+        public String finalResult() {
+            return text(bridge.finalResult());
+        }
+
+        private String text(MethodHandle handle) {
+            try {
+                return (String) handle.invokeExact(recognizer);
+            } catch (Throwable t) {
+                throw rethrow(t);
+            }
+        }
+
+        @Override
+        public void reset() {
+            call(bridge.reset());
+        }
+
+        @Override
+        public void close() {
+            call(bridge.closeRecognizer());
+        }
+
+        private void call(MethodHandle handle) {
+            try {
+                handle.invokeExact(recognizer);
+            } catch (Throwable t) {
+                throw rethrow(t);
             }
         }
     }

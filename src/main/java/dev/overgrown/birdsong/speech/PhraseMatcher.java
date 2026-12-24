@@ -1,21 +1,31 @@
 package dev.overgrown.birdsong.speech;
 
+import dev.overgrown.birdsong.speech.sound.Words;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 
 public final class PhraseMatcher {
     public static final PhraseMatcher EMPTY = new PhraseMatcher(new Phrase[0]);
 
     private static final int FUZZY_MIN_LENGTH = 5;
     private static final float PHONETIC_WEIGHT = 0.5F;
+    private static final float TIE = 0.001F;
 
-    private record Phrase(String text, String key, int words, @Nullable String soundex) {}
+    private record Phrase(String text, String key, @Nullable String soundex) {}
 
     public record Transcript(String raw, String[] words) {}
+
+    public record Found(String text, String key, float score, int from, int to) {
+        public boolean beats(Found other) {
+            if (other.to <= from || to <= other.from) return false;
+            if (key.length() > other.key.length() && key.contains(other.key)) return from <= other.from && to >= other.to;
+            return score < other.score - TIE;
+        }
+    }
 
     private final Phrase[] phrases;
 
@@ -31,34 +41,59 @@ public final class PhraseMatcher {
     }
 
     private static void add(List<Phrase> out, String text) {
-        String[] words = words(text);
-        if (words.length == 0) return;
-        String key = String.join("", words);
-        out.add(new Phrase(text, key, words.length, soundex(key)));
+        String key = key(text);
+        if (!key.isEmpty()) out.add(new Phrase(text, key, soundex(key)));
+    }
+
+    public static String key(String text) {
+        return String.join("", words(text));
     }
 
     public static Transcript transcript(String text) {
         return new Transcript(text, words(text));
     }
 
+    private static String[] words(String text) {
+        String[] words = Words.split(text);
+        for (int i = 0; i < words.length; i++) words[i] = Words.fold(words[i]);
+        return words;
+    }
+
     public boolean isEmpty() {
         return phrases.length == 0;
     }
 
-    public @Nullable String match(Transcript transcript, float tolerance, boolean fuzzy) {
-        String[] words = transcript.words();
-        if (words.length == 0) return null;
-        StringBuilder window = null;
-        for (Phrase phrase : phrases) {
-            if (compact(words, phrase.key())) return phrase.text();
-            if (!fuzzy || tolerance <= 0.0F || phrase.key().length() < FUZZY_MIN_LENGTH) continue;
-            if (window == null) window = new StringBuilder(32);
-            if (near(words, phrase, tolerance, window)) return phrase.text();
-        }
-        return null;
+    public void forEach(BiConsumer<String, String> textAndKey) {
+        for (Phrase phrase : phrases) textAndKey.accept(phrase.text(), phrase.key());
     }
 
-    private static boolean compact(String[] words, String key) {
+    public boolean has(String text) {
+        for (Phrase phrase : phrases) {
+            if (phrase.text().equals(text)) return true;
+        }
+        return false;
+    }
+
+    public @Nullable Found find(Transcript transcript, float tolerance, boolean fuzzy) {
+        String[] words = transcript.words();
+        if (words.length == 0) return null;
+        for (Phrase phrase : phrases) {
+            Found exact = exact(words, phrase);
+            if (exact != null) return exact;
+        }
+        if (!fuzzy || tolerance <= 0.0F) return null;
+        Found best = null;
+        StringBuilder window = new StringBuilder(32);
+        for (Phrase phrase : phrases) {
+            if (phrase.key().length() < FUZZY_MIN_LENGTH) continue;
+            Found near = near(words, phrase, tolerance, window);
+            if (near != null && (best == null || near.score() < best.score())) best = near;
+        }
+        return best;
+    }
+
+    private static @Nullable Found exact(String[] words, Phrase phrase) {
+        String key = phrase.key();
         int keyLength = key.length();
         for (int i = 0; i < words.length; i++) {
             int offset = 0;
@@ -66,18 +101,18 @@ public final class PhraseMatcher {
                 String word = words[j];
                 if (offset + word.length() > keyLength || !key.startsWith(word, offset)) break;
                 offset += word.length();
-                if (offset == keyLength) return true;
+                if (offset == keyLength) return new Found(phrase.text(), key, 0.0F, i, j + 1);
             }
         }
-        return false;
+        return null;
     }
 
-    private static boolean near(String[] words, Phrase phrase, float tolerance, StringBuilder window) {
+    private static @Nullable Found near(String[] words, Phrase phrase, float tolerance, StringBuilder window) {
         String key = phrase.key();
-        int maxWords = phrase.words() + 1;
+        Found best = null;
         for (int i = 0; i < words.length; i++) {
             window.setLength(0);
-            for (int j = i; j < words.length && j - i < maxWords; j++) {
+            for (int j = i; j < words.length; j++) {
                 window.append(words[j]);
                 int length = window.length();
                 int longest = Math.max(length, key.length());
@@ -86,26 +121,12 @@ public final class PhraseMatcher {
                 if (key.length() - length > allowed) continue;
                 float score = (float) levenshtein(window, key) / longest;
                 if (phrase.soundex() != null && phrase.soundex().equals(soundex(window))) score *= PHONETIC_WEIGHT;
-                if (score <= tolerance) return true;
+                if (score <= tolerance && (best == null || score < best.score())) {
+                    best = new Found(phrase.text(), key, score, i, j + 1);
+                }
             }
         }
-        return false;
-    }
-
-    private static String[] words(String text) {
-        List<String> words = new ArrayList<>();
-        String lower = text.toLowerCase(Locale.ROOT);
-        int start = -1;
-        for (int i = 0, n = lower.length(); i <= n; i++) {
-            boolean inside = i < n && Character.isLetterOrDigit(lower.charAt(i));
-            if (inside && start < 0) {
-                start = i;
-            } else if (!inside && start >= 0) {
-                words.add(lower.substring(start, i));
-                start = -1;
-            }
-        }
-        return words.toArray(new String[0]);
+        return best;
     }
 
     private static int levenshtein(CharSequence a, String b) {

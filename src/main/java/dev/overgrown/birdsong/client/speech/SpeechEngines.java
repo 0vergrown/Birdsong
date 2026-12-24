@@ -5,7 +5,7 @@ import java.nio.file.Path;
 public final class SpeechEngines {
     private SpeechEngines() {}
 
-    public static SpeechEngine open(Path model, float sampleRate) throws Exception {
-        return VoskRuntime.open(model.toString(), sampleRate);
+    public static SpeechModel load(Path model) throws Exception {
+        return VoskRuntime.load(model.toString());
     }
 }

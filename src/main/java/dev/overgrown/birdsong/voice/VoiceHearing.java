@@ -5,10 +5,13 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.BitSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 public final class VoiceHearing {
     private VoiceHearing() {}
@@ -16,100 +19,97 @@ public final class VoiceHearing {
     public static final double DEFAULT_DISTANCE = 48.0;
     public static final double DEFAULT_WHISPER_DISTANCE = 24.0;
 
-    private record Pair(UUID listener, UUID speaker) {}
+    private static final int REFRESH_TICKS = 20;
+    private static final Function<UUID, Base> CREATE = ignored -> new Base();
 
-    private static final Map<UUID, double[]> SPOKEN = new ConcurrentHashMap<>();
-    private static final Map<UUID, double[]> BROADCAST = new ConcurrentHashMap<>();
-    private static final Map<Pair, double[]> HEARD = new ConcurrentHashMap<>();
-    private static final Map<UUID, Float> ORIGINAL = new ConcurrentHashMap<>();
-
-    private static volatile boolean active;
-    private static volatile double normalBase = DEFAULT_DISTANCE;
-    private static volatile double whisperBase = DEFAULT_WHISPER_DISTANCE;
-
-    public static boolean isActive() {
-        return active;
+    private static final class Base {
+        volatile float normal;
+        volatile float whisper;
     }
 
-    public static void setBaseDistances(double normal, double whisper) {
-        if (normal > 0.0) normalBase = normal;
-        if (whisper > 0.0) whisperBase = whisper;
-    }
+    private record Ranges(double normal, double whisper, double widestNormal, double widestWhisper, Map<UUID, double[]> listeners) {}
+
+    private static final Map<UUID, Base> BASES = new ConcurrentHashMap<>();
+    private static final BitSet KEEN = new BitSet();
+
+    private static final Map<UUID, Ranges> RANGES = new ConcurrentHashMap<>();
+    private static int turn;
 
     public static void tick(MinecraftServer server) {
         boolean hearing = ModifyHearingRangePower.inUse();
         boolean speaking = ModifySpeakingRangePower.inUse();
         if (!hearing && !speaking) {
-            if (active) reset();
+            if (!RANGES.isEmpty()) RANGES.clear();
             return;
         }
-        double normal = normalBase;
-        double whisper = whisperBase;
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
         int count = players.size();
-        boolean any = false;
-
-        SPOKEN.clear();
-        for (int i = 0; speaking && i < count; i++) {
-            ServerPlayer player = players.get(i);
-            double[] spoken = ModifySpeakingRangePower.ranges(player, normal, whisper);
-            if (spoken != null) {
-                SPOKEN.put(player.getUUID(), spoken);
-                any = true;
-            } else if (!any && ModifySpeakingRangePower.targetsListeners(player)) {
-                any = true;
-            }
-        }
-
-        HEARD.clear();
-        BROADCAST.clear();
-        for (int i = 0; i < count; i++) {
-            ServerPlayer speaker = players.get(i);
-            UUID speakerId = speaker.getUUID();
-            double[] spoken = SPOKEN.get(speakerId);
-            double spokenNormal = spoken == null ? normal : spoken[0];
-            double spokenWhisper = spoken == null ? whisper : spoken[1];
-            double widestNormal = spokenNormal;
-            double widestWhisper = spokenWhisper;
-            boolean talking = VoiceState.isSpeaking(speakerId);
-            boolean targeted = talking && speaking && ModifySpeakingRangePower.targetsListeners(speaker);
-            if (talking && (hearing || targeted)) {
-                for (int j = 0; j < count; j++) {
-                    if (i == j) continue;
-                    ServerPlayer listener = players.get(j);
-                    double[] pair = pairRanges(speaker, listener, spokenNormal, spokenWhisper, hearing, targeted);
-                    if (pair == null) continue;
-                    HEARD.put(new Pair(listener.getUUID(), speakerId), pair);
-                    if (pair[0] > widestNormal) widestNormal = pair[0];
-                    if (pair[1] > widestWhisper) widestWhisper = pair[1];
-                }
-            }
-            if (spoken != null || widestNormal != normal || widestWhisper != whisper) {
-                BROADCAST.put(speakerId, new double[]{widestNormal, widestWhisper});
-            }
-        }
-
-        if (hearing && !any) {
+        int turns = Math.max(1, Math.min(count, REFRESH_TICKS));
+        turn = (turn + 1) % turns;
+        KEEN.clear();
+        if (hearing) {
             for (int i = 0; i < count; i++) {
-                if (ModifyHearingRangePower.hearsDifferently(players.get(i))) {
-                    any = true;
-                    break;
-                }
+                if (ModifyHearingRangePower.hearsDifferently(players.get(i))) KEEN.set(i);
             }
         }
+        for (int i = 0; i < count; i++) {
+            UUID speaker = players.get(i).getUUID();
+            Ranges known = RANGES.get(speaker);
+            Ranges own = rangesOf(players, i, speaking, i % turns == turn || VoiceState.isSpeaking(speaker), known);
+            if (own == known) continue;
+            if (own == null) RANGES.remove(speaker);
+            else RANGES.put(speaker, own);
+        }
+    }
 
-        active = any;
-        if (!any) ORIGINAL.clear();
+    private static @Nullable Ranges rangesOf(List<ServerPlayer> players, int index, boolean speaking, boolean due, @Nullable Ranges known) {
+        ServerPlayer speaker = players.get(index);
+        UUID speakerId = speaker.getUUID();
+        boolean modified = speaking && ModifySpeakingRangePower.speaksDifferently(speaker);
+        boolean targeted = modified && ModifySpeakingRangePower.targetsListeners(speaker);
+        boolean listened = targeted || !KEEN.isEmpty();
+        if (!listened && !modified) return null;
+        if (!due && !modified) return known;
+        double normal = base(speakerId, false);
+        double whisper = base(speakerId, true);
+        double[] spoken = modified ? ModifySpeakingRangePower.ranges(speaker, normal, whisper) : null;
+        if (spoken != null) {
+            normal = spoken[0];
+            whisper = spoken[1];
+        }
+        if (known != null && known.normal() == normal && known.whisper() == whisper
+            && (listened ? !due : known.listeners().isEmpty())) return known;
+        Map<UUID, double[]> listeners = null;
+        double widestNormal = normal;
+        double widestWhisper = whisper;
+        if (listened && !due && known != null && !known.listeners().isEmpty()) {
+            listeners = known.listeners();
+            widestNormal = Math.max(widestNormal, known.widestNormal());
+            widestWhisper = Math.max(widestWhisper, known.widestWhisper());
+        }
+        for (int i = 0, n = listened && due ? players.size() : 0; i < n; i++) {
+            boolean keen = KEEN.get(i);
+            if (i == index || !keen && !targeted) continue;
+            ServerPlayer listener = players.get(i);
+            double[] pair = pairRanges(speaker, listener, normal, whisper, keen, targeted);
+            if (pair == null) continue;
+            if (listeners == null) listeners = new HashMap<>();
+            listeners.put(listener.getUUID(), pair);
+            widestNormal = Math.max(widestNormal, pair[0]);
+            widestWhisper = Math.max(widestWhisper, pair[1]);
+        }
+        if (spoken == null && listeners == null) return null;
+        return new Ranges(normal, whisper, widestNormal, widestWhisper, listeners == null ? Map.of() : listeners);
     }
 
     private static double @Nullable [] pairRanges(ServerPlayer speaker, ServerPlayer listener, double spokenNormal,
-                                                  double spokenWhisper, boolean hearing, boolean targeted) {
+                                                  double spokenWhisper, boolean keen, boolean targeted) {
         double[] pair = targeted
             ? ModifySpeakingRangePower.rangesToward(speaker, listener, spokenNormal, spokenWhisper)
             : null;
         double normal = pair == null ? spokenNormal : pair[0];
         double whisper = pair == null ? spokenWhisper : pair[1];
-        if (hearing && ModifyHearingRangePower.hearsDifferently(listener)) {
+        if (keen) {
             double[] heard = ModifyHearingRangePower.voiceRanges(listener, speaker, normal, whisper);
             if (heard != null) {
                 if (normal <= 0.0) heard[0] = 0.0;
@@ -120,11 +120,16 @@ public final class VoiceHearing {
         return pair;
     }
 
+    private static double base(UUID speaker, boolean whispering) {
+        Base known = BASES.get(speaker);
+        float sent = known == null ? 0.0F : whispering ? known.whisper : known.normal;
+        return sent > 0.0F ? sent : VoiceState.distance(speaker, whispering);
+    }
+
     public static double reach(ServerPlayer listener, ServerPlayer speaker, boolean whispering) {
-        double normal = normalBase;
-        double whisper = whisperBase;
+        double normal = base(speaker.getUUID(), false);
+        double whisper = base(speaker.getUUID(), true);
         boolean speaking = ModifySpeakingRangePower.inUse();
-        boolean hearing = ModifyHearingRangePower.inUse();
         if (speaking) {
             double[] spoken = ModifySpeakingRangePower.ranges(speaker, normal, whisper);
             if (spoken != null) {
@@ -132,55 +137,52 @@ public final class VoiceHearing {
                 whisper = spoken[1];
             }
         }
-        if (speaking || hearing) {
-            double[] pair = pairRanges(speaker, listener, normal, whisper, hearing,
-                speaking && ModifySpeakingRangePower.targetsListeners(speaker));
-            if (pair != null) {
-                normal = pair[0];
-                whisper = pair[1];
-            }
+        double[] pair = pairRanges(speaker, listener, normal, whisper,
+            ModifyHearingRangePower.inUse() && ModifyHearingRangePower.hearsDifferently(listener),
+            speaking && ModifySpeakingRangePower.targetsListeners(speaker));
+        if (pair != null) {
+            normal = pair[0];
+            whisper = pair[1];
         }
         return whispering ? whisper : normal;
     }
 
+    public static float broadcast(UUID speaker, boolean whispering, float base) {
+        Base known = BASES.computeIfAbsent(speaker, CREATE);
+        if (whispering) {
+            if (known.whisper != base) known.whisper = base;
+        } else if (known.normal != base) {
+            known.normal = base;
+        }
+        return widest(speaker, whispering, base);
+    }
+
+    public static float widest(UUID speaker, boolean whispering, float base) {
+        Ranges own = RANGES.get(speaker);
+        if (own == null) return base;
+        return (float) Math.max(0.0, whispering ? own.widestWhisper() : own.widestNormal());
+    }
+
+    public static boolean isSameForAll(UUID speaker) {
+        Ranges own = RANGES.get(speaker);
+        return own == null || own.listeners().isEmpty();
+    }
+
+    public static double heard(UUID listener, UUID speaker, boolean whispering, double sent) {
+        Ranges own = RANGES.get(speaker);
+        if (own == null) return sent;
+        double[] pair = own.listeners().get(listener);
+        if (pair != null) return whispering ? pair[1] : pair[0];
+        return whispering ? own.whisper() : own.normal();
+    }
+
     public static void forget(UUID uuid) {
-        SPOKEN.remove(uuid);
-        BROADCAST.remove(uuid);
-        ORIGINAL.remove(uuid);
-        HEARD.keySet().removeIf(pair -> pair.listener().equals(uuid) || pair.speaker().equals(uuid));
+        BASES.remove(uuid);
+        RANGES.remove(uuid);
     }
 
     public static void reset() {
-        active = false;
-        SPOKEN.clear();
-        BROADCAST.clear();
-        HEARD.clear();
-        ORIGINAL.clear();
-    }
-
-    public static float broadcastDistance(UUID speaker, float base, boolean whispering) {
-        if (whispering) {
-            whisperBase = base;
-        } else {
-            normalBase = base;
-        }
-        double[] spoken = SPOKEN.get(speaker);
-        float voice = spoken == null ? base : (float) (whispering ? spoken[1] : spoken[0]);
-        ORIGINAL.put(speaker, voice);
-        double[] widest = BROADCAST.get(speaker);
-        float reach = widest == null ? voice : (float) (whispering ? widest[1] : widest[0]);
-        if (voice > reach) reach = voice;
-        return reach > 0.0F ? reach : 0.0F;
-    }
-
-    public static float originalDistance(UUID speaker, float sent) {
-        Float recorded = ORIGINAL.get(speaker);
-        return recorded == null ? sent : recorded;
-    }
-
-    public static double rangeFor(UUID listener, UUID speaker, boolean whispering, double fallback) {
-        double[] heard = HEARD.get(new Pair(listener, speaker));
-        if (heard == null) return fallback;
-        return whispering ? heard[1] : heard[0];
+        RANGES.clear();
+        BASES.clear();
     }
 }

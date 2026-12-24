@@ -1,6 +1,8 @@
 package dev.overgrown.birdsong;
 
 import dev.overgrown.birdsong.client.BirdsongClient;
+import dev.overgrown.birdsong.compat.VoiceMods;
+import dev.overgrown.birdsong.compat.plasmo.BirdsongPlasmoServer;
 import dev.overgrown.birdsong.network.SpeechTriggerC2S;
 import dev.overgrown.birdsong.speech.ActionOnSpeechPower;
 import dev.overgrown.birdsong.speech.SpeechCommand;
@@ -23,8 +25,6 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.UUID;
-
 @Mod(Birdsong.MOD_ID)
 public final class Birdsong {
     public static final String MOD_ID = "birdsong";
@@ -36,6 +36,7 @@ public final class Birdsong {
 
     public Birdsong(IEventBus modBus, ModContainer container) {
         BirdsongTypes.register();
+        if (VoiceMods.PLASMO_VOICE) BirdsongPlasmoServer.load();
         modBus.addListener(RegisterPayloadHandlersEvent.class, Birdsong::registerPayloads);
         NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, event -> {
             VoiceState.tick(event.getServer());
@@ -46,7 +47,9 @@ public final class Birdsong {
             VoiceHearing.reset();
             ActionOnSpeechPower.clear();
         });
-        NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedOutEvent.class, event -> forget(event.getEntity().getUUID()));
+        NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedOutEvent.class, event -> {
+            if (event.getEntity() instanceof ServerPlayer player) forget(player);
+        });
         NeoForge.EVENT_BUS.addListener(RegisterCommandsEvent.class, event -> SpeechCommand.register(event.getDispatcher()));
         if (FMLEnvironment.dist == Dist.CLIENT) BirdsongClient.init(modBus, container);
     }
@@ -59,9 +62,9 @@ public final class Birdsong {
             }));
     }
 
-    private static void forget(UUID player) {
+    private static void forget(ServerPlayer player) {
         VoiceState.forget(player);
-        VoiceHearing.forget(player);
-        ActionOnSpeechPower.forget(player);
+        VoiceHearing.forget(player.getUUID());
+        ActionOnSpeechPower.forget(player.getUUID());
     }
 }
